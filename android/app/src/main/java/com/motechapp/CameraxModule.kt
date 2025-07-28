@@ -30,8 +30,12 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.holisticlandmarker.HolisticLandmarker
-import com.google.mediapipe.tasks.vision.holisticlandmarker.HolisticLandmarkerOptions
 import com.google.mediapipe.tasks.vision.holisticlandmarker.HolisticLandmarkerResult
+import android.graphics.Bitmap
+import android.graphics.Matrix
+
+// IMPORTANT: No explicit import for NormalizedLandmarkProto or specific LandmarkList needed.
+// The MediaPipe Tasks Android API's HolisticLandmarkerResult directly returns List<NormalizedLandmark>.
 
 class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJavaModule(reactContext), PermissionListener {
 
@@ -40,15 +44,17 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     private var cameraProvider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     private var preview: Preview? = null
+    private var imageAnalyzer: ImageAnalysis? = null
     private lateinit var cameraExecutor: ExecutorService
     private var previewView: PreviewView? = null
     private lateinit var captureButton: Button
     private var isStarted = false
-    private var currentCameraSelector: CameraSelector = CameraSelector.DEFAULT_BACK_CAMERA // Track current camera
+    private var currentCameraSelector: CameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
     private var holisticLandmarker: HolisticLandmarker? = null
 
     init {
         cameraExecutor = Executors.newSingleThreadExecutor()
+        setupHolisticLandmarker()
     }
 
     override fun getName(): String {
@@ -57,10 +63,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
 
    @ReactMethod
     fun getDummyText(dateString: String, promise: Promise) {
-        // Log the dateString
         Log.d("CameraModule", "Received dateString: $dateString")
-
-        // Use the dateString in your logic
         val response = "Received date: $dateString. Hello from Native Module!"
         promise.resolve(response)
     }
@@ -73,7 +76,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
         permissionPromise = promise
 
         activity.requestPermissions(
-            arrayOf(Manifest.permission.CAMERA),
+            arrayOf(android.Manifest.permission.CAMERA),
             PERMISSION_REQUEST_CODE,
             this
         )
@@ -83,7 +86,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     fun checkCameraPermission(promise: Promise) {
         val permission = ContextCompat.checkSelfPermission(
             reactApplicationContext,
-            Manifest.permission.CAMERA
+            android.Manifest.permission.CAMERA
         )
         promise.resolve(permission == PackageManager.PERMISSION_GRANTED)
     }
@@ -97,15 +100,13 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
 
         val activity = currentActivity ?: return promise.reject("NO_ACTIVITY", "No activity found")
 
-        // Check and request permission if needed
-        if (ContextCompat.checkSelfPermission(reactApplicationContext, Manifest.permission.CAMERA)
+        if (ContextCompat.checkSelfPermission(reactApplicationContext, android.Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED) {
-            // Request permission
             val permissionAwareActivity = activity as? PermissionAwareActivity
                 ?: return promise.reject("NO_ACTIVITY", "No activity found")
 
             permissionAwareActivity.requestPermissions(
-                arrayOf(Manifest.permission.CAMERA),
+                arrayOf(android.Manifest.permission.CAMERA),
                 PERMISSION_REQUEST_CODE,
                 object : PermissionListener {
                     override fun onRequestPermissionsResult(
@@ -115,7 +116,6 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
                     ): Boolean {
                         if (requestCode == PERMISSION_REQUEST_CODE) {
                             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                                // Permission granted, start camera
                                 activity.runOnUiThread {
                                     setupUI(activity, promise)
                                     isStarted = true
@@ -133,7 +133,6 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
             return
         }
 
-        // Permission already granted, start camera
         activity.runOnUiThread {
             setupUI(activity, promise)
             isStarted = true
@@ -141,7 +140,6 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     }
 
     private fun setupUI(activity: Activity, promise: Promise) {
-        // Create a FrameLayout to hold all the UI components
         val frameLayout = FrameLayout(activity).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -149,7 +147,6 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
             )
         }
 
-        // Create the PreviewView for the camera preview
         previewView = PreviewView(activity).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -157,7 +154,6 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
             )
         }
 
-        // Capture Button
         captureButton = Button(activity).apply {
             text = "Change Camera!"
             setBackgroundColor(Color.parseColor("#59d5ff"))
@@ -176,50 +172,39 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
                 cornerRadius = 30f
             }
 
-            // --- MOVED AND MODIFIED CLICK LISTENER HERE ---
             setOnClickListener {
-                toggleCameraFacing() // Call a new method to handle toggling
+                toggleCameraFacing()
             }
-            // --- END MOVED AND MODIFIED CLICK LISTENER ---
         }
 
-        // Add all views to the FrameLayout
         frameLayout.addView(previewView)
         frameLayout.addView(captureButton)
-
-        // Set the FrameLayout as the content view of the activity
         activity.setContentView(frameLayout)
-
-        // Start the camera preview
-        bindCameraUseCases(activity as LifecycleOwner, promise) // Call the binding function
+        bindCameraUseCases(activity as LifecycleOwner, promise)
     }
 
-    // --- NEW HELPER FUNCTION TO TOGGLE CAMERA ---
     private fun toggleCameraFacing() {
-        // Toggle the camera selector
         currentCameraSelector = if (currentCameraSelector == CameraSelector.DEFAULT_BACK_CAMERA) {
             CameraSelector.DEFAULT_FRONT_CAMERA
         } else {
             CameraSelector.DEFAULT_BACK_CAMERA
         }
 
-        // Rebind camera use cases with the new selector
         cameraProvider?.let {
-            it.unbindAll() // Unbind all current use cases
+            it.unbindAll()
             try {
                 camera = it.bindToLifecycle(
                     currentActivity as LifecycleOwner,
                     currentCameraSelector,
-                    preview
+                    preview,
+                    imageAnalyzer
                 )
             } catch (exc: Exception) {
                 Log.e(NAME, "Use case re-binding failed", exc)
             }
         }
     }
-    // --- END NEW HELPER FUNCTION ---
 
-    // --- MODIFIED startCameraX to be more generic for binding ---
     private fun bindCameraUseCases(lifecycleOwner: LifecycleOwner, promise: Promise? = null) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(reactApplicationContext)
 
@@ -227,25 +212,33 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
             try {
                 cameraProvider = cameraProviderFuture.get()
 
-                // Build Preview use case if not already built
                 if (preview == null) {
                     preview = Preview.Builder().build()
                 }
 
-                // Create preview view surface provider
                 preview?.setSurfaceProvider(previewView?.surfaceProvider)
 
-                // Unbind any bound use cases before rebinding
+                if (imageAnalyzer == null) {
+                    imageAnalyzer = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(1) // Using numeric value 1
+                        .build()
+                        .also { analysis ->
+                            analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                processImageProxy(imageProxy)
+                            }
+                        }
+                }
+
                 cameraProvider?.unbindAll()
 
-                // Bind use cases to camera with currentCameraSelector
                 camera = cameraProvider?.bindToLifecycle(
                     lifecycleOwner,
-                    currentCameraSelector, // Use the shared selector
-                    preview
+                    currentCameraSelector,
+                    preview,
+                    imageAnalyzer
                 )
 
-                promise?.resolve(true) // Resolve promise if provided
+                promise?.resolve(true)
 
             } catch (e: Exception) {
                 promise?.reject("CAMERA_ERROR", "Failed to start camera: ${e.message}")
@@ -253,7 +246,6 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
             }
         }, ContextCompat.getMainExecutor(reactApplicationContext))
     }
-    // --- END MODIFIED startCameraX ---
 
     @ReactMethod
     fun stopCamera(promise: Promise) {
@@ -266,17 +258,16 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
             val activity = currentActivity ?: return promise.reject("NO_ACTIVITY", "No activity found")
 
             activity.runOnUiThread {
-                // Remove camera UI
                 val rootView = activity.window.decorView.findViewById<ViewGroup>(android.R.id.content)
                 rootView.removeAllViews()
 
-                // Unbind use cases
                 cameraProvider?.unbindAll()
                 previewView = null
                 camera = null
                 preview = null
+                imageAnalyzer = null
                 isStarted = false
-                currentCameraSelector = CameraSelector.DEFAULT_BACK_CAMERA // Reset to default
+                currentCameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
             }
 
             promise.resolve(true)
@@ -288,9 +279,6 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     @ReactMethod
     fun toggleCamera(promise: Promise) {
         try {
-            // This toggleCamera method seems to be for starting/stopping the whole camera,
-            // not switching front/back. If you want to use it for front/back, rename it
-            // and adapt its logic to call toggleCameraFacing().
             if (isStarted) {
                 stopCamera(promise)
             } else {
@@ -320,9 +308,140 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
         super.onCatalystInstanceDestroy()
         cameraExecutor.shutdown()
         cameraProvider?.unbindAll()
+        holisticLandmarker?.close()
+    }
+
+    private fun setupHolisticLandmarker() {
+        val baseOptionsBuilder = BaseOptions.builder()
+            .setDelegate(Delegate.GPU)
+            .setModelAssetPath("holistic_landmarker.task")
+
+        val optionsBuilder =
+            HolisticLandmarker.HolisticLandmarkerOptions.builder()
+                .setBaseOptions(baseOptionsBuilder.build())
+                .setRunningMode(RunningMode.LIVE_STREAM)
+                .setResultListener(this::onResults)
+                .setErrorListener(this::onError)
+
+        try {
+            holisticLandmarker = HolisticLandmarker.createFromOptions(reactApplicationContext, optionsBuilder.build())
+            Log.d(NAME, "Holistic Landmarker model loaded successfully.")
+        } catch (e: Exception) {
+            Log.e(NAME, "Failed to load Holistic Landmarker model: ${e.message}")
+        }
+    }
+
+    private fun processImageProxy(imageProxy: ImageProxy) {
+        holisticLandmarker?.let { landmarker ->
+            val bitmap = imageProxy.toBitmap()
+            if (bitmap != null) {
+                val rotatedBitmap = if (currentCameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA) {
+                    rotateBitmap(bitmap, 0f, true)
+                } else {
+                    bitmap
+                }
+
+                val mpImage = BitmapImageBuilder(rotatedBitmap).build()
+                val timestamp = System.currentTimeMillis()
+                val orientation = getOrientationFromImageProxy(imageProxy)
+
+                val imageProcessingOptions = ImageProcessingOptions.builder()
+                    .setRotationDegrees(orientation)
+                    .build()
+
+                // Based on documentation, this should be the correct order when ImageProcessingOptions is used.
+                // If this still fails, please share your exact MediaPipe Tasks dependency lines from build.gradle.
+                landmarker.detectAsync(mpImage, imageProcessingOptions, timestamp) // Corrected order based on docs
+            } else {
+                Log.e(NAME, "Failed to convert ImageProxy to Bitmap")
+            }
+        }
+        imageProxy.close()
+    }
+
+    private fun rotateBitmap(bitmap: Bitmap, rotationDegrees: Float, flipHorizontal: Boolean): Bitmap {
+        val matrix = Matrix()
+        matrix.postRotate(rotationDegrees)
+        if (flipHorizontal) {
+            matrix.postScale(-1f, 1f, bitmap.width / 2f, bitmap.height / 2f)
+        }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    private fun getOrientationFromImageProxy(imageProxy: ImageProxy): Int {
+        val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+        return when (rotationDegrees) {
+            0 -> 0
+            90 -> 270
+            180 -> 180
+            270 -> 90
+            else -> 0
+        }
+    }
+
+    private fun onResults(result: HolisticLandmarkerResult, inputImage: MPImage) {
+        // Fix: Direct access to List<NormalizedLandmark> from HolisticLandmarkerResult.
+        // The methods like poseLandmarks() directly return List<NormalizedLandmark>,
+        // so isNotEmpty() and size() are directly applicable.
+
+        // Check for Pose Landmarks
+        val poseLandmarksList = result.poseLandmarks()
+        if (poseLandmarksList.isNotEmpty()) {
+            Log.d(NAME, "Pose Landmarker Results: ${poseLandmarksList.size} landmarks detected.")
+        }
+
+        // Check for Face Landmarks
+        val faceLandmarksList = result.faceLandmarks()
+        if (faceLandmarksList.isNotEmpty()) {
+            Log.d(NAME, "Face Landmarker Results: ${faceLandmarksList.size} landmarks detected.")
+        }
+
+        // Check for Left Hand Landmarks
+        val leftHandLandmarksList = result.leftHandLandmarks()
+        if (leftHandLandmarksList.isNotEmpty()) {
+            Log.d(NAME, "Left Hand Landmarker Results: ${leftHandLandmarksList.size} landmarks detected.")
+        }
+
+        // Check for Right Hand Landmarks
+        val rightHandLandmarksList = result.rightHandLandmarks()
+        if (rightHandLandmarksList.isNotEmpty()) {
+            Log.d(NAME, "Right Hand Landmarker Results: ${rightHandLandmarksList.size} landmarks detected.")
+        }
+    }
+
+    private fun onError(error: RuntimeException) {
+        Log.e(NAME, "Error processing image with Holistic Landmarker: ${error.message}")
     }
 
     companion object {
         const val NAME = "Camerax"
     }
+}
+
+fun ImageProxy.toBitmap(): Bitmap? {
+    val yBuffer = planes[0].buffer
+    val uBuffer = planes[1].buffer
+    val vBuffer = planes[2].buffer
+
+    val ySize = yBuffer.remaining()
+    val uSize = uBuffer.remaining()
+    val vSize = vBuffer.remaining()
+
+    val nv21 = ByteArray(ySize + uSize + vSize)
+
+    yBuffer.get(nv21, 0, ySize)
+    vBuffer.get(nv21, ySize, vSize)
+    uBuffer.get(nv21, ySize + vSize, uSize)
+
+    val yuvImage = android.graphics.YuvImage(
+        nv21,
+        android.graphics.ImageFormat.NV21,
+        this.width,
+        this.height,
+        null
+    )
+    val out = java.io.ByteArrayOutputStream()
+    yuvImage.compressToJpeg(android.graphics.Rect(0, 0, yuvImage.width, yuvImage.height), 75, out)
+    val imageBytes = out.toByteArray()
+    return android.graphics.BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
 }
