@@ -1,3 +1,4 @@
+// CameraxModule.kt
 package com.motechapp
 
 import android.Manifest
@@ -33,9 +34,7 @@ import com.google.mediapipe.tasks.vision.holisticlandmarker.HolisticLandmarker
 import com.google.mediapipe.tasks.vision.holisticlandmarker.HolisticLandmarkerResult
 import android.graphics.Bitmap
 import android.graphics.Matrix
-
-// IMPORTANT: No explicit import for NormalizedLandmarkProto or specific LandmarkList needed.
-// The MediaPipe Tasks Android API's HolisticLandmarkerResult directly returns List<NormalizedLandmark>.
+import android.graphics.PointF // Make sure this import is present
 
 class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJavaModule(reactContext), PermissionListener {
 
@@ -49,8 +48,10 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     private var previewView: PreviewView? = null
     private lateinit var captureButton: Button
     private var isStarted = false
-    private var currentCameraSelector: CameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+    private var currentCameraSelector: CameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
     private var holisticLandmarker: HolisticLandmarker? = null
+    private var drawingOverlayView: DrawingOverlayView? = null // This line was cut off, ensure it's complete
+
 
     init {
         cameraExecutor = Executors.newSingleThreadExecutor()
@@ -152,6 +153,20 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+            post {
+                drawingOverlayView?.setPreviewSize(width, height)
+                Log.d(NAME, "PreviewView size: ${width}x${height}")
+            }
+        }
+
+        drawingOverlayView = DrawingOverlayView(activity).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            // You might want to pass the scale type and rotation here if they are dynamic
+            // e.g., previewView?.scaleType?.let { setPreviewScaleType(it) }
+            // setRotateLandmarks(currentCameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA) // Pass true if front camera needs rotation
         }
 
         captureButton = Button(activity).apply {
@@ -178,7 +193,9 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
         }
 
         frameLayout.addView(previewView)
+        frameLayout.addView(drawingOverlayView)
         frameLayout.addView(captureButton)
+
         activity.setContentView(frameLayout)
         bindCameraUseCases(activity as LifecycleOwner, promise)
     }
@@ -220,7 +237,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
 
                 if (imageAnalyzer == null) {
                     imageAnalyzer = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(1) // Using numeric value 1
+                        .setBackpressureStrategy(1)
                         .build()
                         .also { analysis ->
                             analysis.setAnalyzer(cameraExecutor) { imageProxy ->
@@ -263,6 +280,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
 
                 cameraProvider?.unbindAll()
                 previewView = null
+                drawingOverlayView = null
                 camera = null
                 preview = null
                 imageAnalyzer = null
@@ -349,9 +367,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
                     .setRotationDegrees(orientation)
                     .build()
 
-                // Based on documentation, this should be the correct order when ImageProcessingOptions is used.
-                // If this still fails, please share your exact MediaPipe Tasks dependency lines from build.gradle.
-                landmarker.detectAsync(mpImage, imageProcessingOptions, timestamp) // Corrected order based on docs
+                landmarker.detectAsync(mpImage, imageProcessingOptions, timestamp)
             } else {
                 Log.e(NAME, "Failed to convert ImageProxy to Bitmap")
             }
@@ -380,33 +396,21 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     }
 
     private fun onResults(result: HolisticLandmarkerResult, inputImage: MPImage) {
-        // Fix: Direct access to List<NormalizedLandmark> from HolisticLandmarkerResult.
-        // The methods like poseLandmarks() directly return List<NormalizedLandmark>,
-        // so isNotEmpty() and size() are directly applicable.
+        // Convert MediaPipe's NormalizedLandmark objects to Android's PointF for drawing
+        val poseLandmarksPoints = result.poseLandmarks().map { PointF(it.x(), it.y()) }
+        val faceLandmarksPoints = result.faceLandmarks().map { PointF(it.x(), it.y()) }
+        val leftHandLandmarksPoints = result.leftHandLandmarks().map { PointF(it.x(), it.y()) }
+        val rightHandLandmarksPoints = result.rightHandLandmarks().map { PointF(it.x(), it.y()) }
 
-        // Check for Pose Landmarks
-        val poseLandmarksList = result.poseLandmarks()
-        if (poseLandmarksList.isNotEmpty()) {
-            Log.d(NAME, "Pose Landmarker Results: ${poseLandmarksList.size} landmarks detected.")
-        }
-
-        // Check for Face Landmarks
-        val faceLandmarksList = result.faceLandmarks()
-        if (faceLandmarksList.isNotEmpty()) {
-            Log.d(NAME, "Face Landmarker Results: ${faceLandmarksList.size} landmarks detected.")
-        }
-
-        // Check for Left Hand Landmarks
-        val leftHandLandmarksList = result.leftHandLandmarks()
-        if (leftHandLandmarksList.isNotEmpty()) {
-            Log.d(NAME, "Left Hand Landmarker Results: ${leftHandLandmarksList.size} landmarks detected.")
-        }
-
-        // Check for Right Hand Landmarks
-        val rightHandLandmarksList = result.rightHandLandmarks()
-        if (rightHandLandmarksList.isNotEmpty()) {
-            Log.d(NAME, "Right Hand Landmarker Results: ${rightHandLandmarksList.size} landmarks detected.")
-        }
+        // Update the drawing overlay with the converted points
+        drawingOverlayView?.setAllLandmarks(
+            poseLandmarksPoints,
+            faceLandmarksPoints,
+            leftHandLandmarksPoints,
+            rightHandLandmarksPoints,
+            inputImage.width,
+            inputImage.height
+        )
     }
 
     private fun onError(error: RuntimeException) {
@@ -418,6 +422,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     }
 }
 
+// Extension function to convert ImageProxy to Bitmap (stays outside the main class)
 fun ImageProxy.toBitmap(): Bitmap? {
     val yBuffer = planes[0].buffer
     val uBuffer = planes[1].buffer
