@@ -50,7 +50,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     private var isStarted = false
     private var currentCameraSelector: CameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
     private var holisticLandmarker: HolisticLandmarker? = null
-    private var drawingOverlayView: DrawingOverlayView? = null // This line was cut off, ensure it's complete
+    private var drawingOverlayView: DrawingOverlayView? = null // משתנה לרכיב הציור
 
 
     init {
@@ -154,8 +154,11 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             post {
-                drawingOverlayView?.setPreviewSize(width, height)
                 Log.d(NAME, "PreviewView size: ${width}x${height}")
+                // **תיקון: קריאה ל-setPreviewSize ב-DrawingOverlayView**
+                drawingOverlayView?.setPreviewSize(width, height)
+                // **תיקון: העברת ה-ScaleType ל-DrawingOverlayView**
+                previewView?.scaleType?.let { drawingOverlayView?.setPreviewScaleType(it) }
             }
         }
 
@@ -164,9 +167,8 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            // You might want to pass the scale type and rotation here if they are dynamic
-            // e.g., previewView?.scaleType?.let { setPreviewScaleType(it) }
-            // setRotateLandmarks(currentCameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA) // Pass true if front camera needs rotation
+            // **תיקון: העברת הגדרת הסיבוב למצלמה קדמית (אם רלוונטי)**
+            setRotateLandmarks(currentCameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA)
         }
 
         captureButton = Button(activity).apply {
@@ -216,6 +218,8 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
                     preview,
                     imageAnalyzer
                 )
+                // **תיקון: עדכון הגדרת הסיבוב ב-DrawingOverlayView לאחר החלפת מצלמה**
+                drawingOverlayView?.setRotateLandmarks(currentCameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA)
             } catch (exc: Exception) {
                 Log.e(NAME, "Use case re-binding failed", exc)
             }
@@ -402,14 +406,13 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
         val leftHandLandmarksPoints = result.leftHandLandmarks().map { PointF(it.x(), it.y()) }
         val rightHandLandmarksPoints = result.rightHandLandmarks().map { PointF(it.x(), it.y()) }
 
-        // Update the drawing overlay with the converted points
         drawingOverlayView?.setAllLandmarks(
             poseLandmarksPoints,
             faceLandmarksPoints,
             leftHandLandmarksPoints,
             rightHandLandmarksPoints,
-            inputImage.width,
-            inputImage.height
+            inputImage.width, // Pass the original image width
+            inputImage.height // Pass the original image height
         )
     }
 
