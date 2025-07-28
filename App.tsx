@@ -1,28 +1,30 @@
-/**
- * Sample React Native App
- * https://github.com/facebook/react-native
- *
- * @format
- */
+import React from 'react';
+import { getDummyText, toggleCamera } from './camerax';
+import { View, StyleSheet, Button, Alert } from 'react-native';
 
-import { NewAppScreen } from '@react-native/new-app-screen';
-import { StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
+export default function App() {
+    const handleToggleCamera = async () => {
+        try {
+            const currentDate = new Date();
+            await getDummyText(currentDate.toISOString());
+            await toggleCamera();
+        } catch (error) {
+            console.error(error);
+            Alert.alert('Error', 'Failed to toggle camera');
+        }
+    };
 
-function App() {
-  const isDarkMode = useColorScheme() === 'dark';
-
-  return (
-    <View style={styles.container}>
-      <StatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} />
-      <NewAppScreen templateFileName="App.tsx" />
-    </View>
-  );
+    return (
+        <View style={styles.container}>
+            <Button title="Toggle Camera" onPress={handleToggleCamera} />
+        </View>
+    );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
+    container: {
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
 });
-
-export default App;
