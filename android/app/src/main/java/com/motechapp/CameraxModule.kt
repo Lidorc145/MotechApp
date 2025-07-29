@@ -35,6 +35,16 @@ import com.google.mediapipe.tasks.vision.holisticlandmarker.HolisticLandmarkerRe
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.PointF // Make sure this import is present
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraCharacteristics
+import android.graphics.ImageFormat
+import android.util.Range
+import android.content.Context
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import android.util.Size
+import androidx.camera.camera2.interop.Camera2Interop
+import android.hardware.camera2.CaptureRequest
 
 class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJavaModule(reactContext), PermissionListener {
 
@@ -226,47 +236,60 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
         }
     }
 
-    private fun bindCameraUseCases(lifecycleOwner: LifecycleOwner, promise: Promise? = null) {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(reactApplicationContext)
+   private fun bindCameraUseCases(lifecycleOwner: LifecycleOwner, promise: Promise? = null) {
+       val cameraProviderFuture = ProcessCameraProvider.getInstance(reactApplicationContext)
 
-        cameraProviderFuture.addListener({
-            try {
-                cameraProvider = cameraProviderFuture.get()
+       cameraProviderFuture.addListener({
+           try {
+               cameraProvider = cameraProviderFuture.get()
 
-                if (preview == null) {
-                    preview = Preview.Builder().build()
-                }
+               // הדפסת יכולות המצלמה
+               logCurrentCameraCapabilities()
 
-                preview?.setSurfaceProvider(previewView?.surfaceProvider)
+               if (preview == null) {
+                   preview = Preview.Builder()
+                       .build()
+               }
 
-                if (imageAnalyzer == null) {
-                    imageAnalyzer = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(1)
-                        .build()
-                        .also { analysis ->
-                            analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                                processImageProxy(imageProxy)
-                            }
-                        }
-                }
+               preview?.setSurfaceProvider(previewView?.surfaceProvider)
 
-                cameraProvider?.unbindAll()
+               if (imageAnalyzer == null) {
+                   val imageAnalysisBuilder = ImageAnalysis.Builder()
+                       .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                       .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
 
-                camera = cameraProvider?.bindToLifecycle(
-                    lifecycleOwner,
-                    currentCameraSelector,
-                    preview,
-                    imageAnalyzer
-                )
+                   // אילוץ 60 FPS באמצעות Camera2 Interop
+                   val camera2Interop = Camera2Interop.Extender(imageAnalysisBuilder)
+                   camera2Interop.setCaptureRequestOption(
+                       android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                       android.util.Range(60, 60)
+                   )
 
-                promise?.resolve(true)
+                   imageAnalyzer = imageAnalysisBuilder.build()
 
-            } catch (e: Exception) {
-                promise?.reject("CAMERA_ERROR", "Failed to start camera: ${e.message}")
-                Log.e(NAME, "Use case binding failed", e)
-            }
-        }, ContextCompat.getMainExecutor(reactApplicationContext))
-    }
+                   imageAnalyzer?.setAnalyzer(cameraExecutor) { imageProxy ->
+                       processImageProxy(imageProxy)
+                   }
+               }
+
+               cameraProvider?.unbindAll()
+
+               camera = cameraProvider?.bindToLifecycle(
+                   lifecycleOwner,
+                   currentCameraSelector,
+                   preview,
+                   imageAnalyzer
+               )
+
+               promise?.resolve(true)
+
+           } catch (e: Exception) {
+               promise?.reject("CAMERA_ERROR", "Failed to start camera: ${e.message}")
+               Log.e(NAME, "Use case binding failed", e)
+           }
+       }, ContextCompat.getMainExecutor(reactApplicationContext))
+   }
+
 
     @ReactMethod
     fun stopCamera(promise: Promise) {
@@ -353,7 +376,22 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
         }
     }
 
+    private var frameCount = 0
+    private var lastFrameTime = System.currentTimeMillis()
+    private var fps = 0.0
+
     private fun processImageProxy(imageProxy: ImageProxy) {
+        // מדידת FPS
+        frameCount++
+        val currentTime = System.currentTimeMillis()
+
+        if (currentTime - lastFrameTime >= 1000) { // כל שנייה
+            fps = frameCount * 1000.0 / (currentTime - lastFrameTime)
+            Log.d(NAME, "Current FPS: %.2f".format(fps))
+            frameCount = 0
+            lastFrameTime = currentTime
+        }
+
         holisticLandmarker?.let { landmarker ->
             val bitmap = imageProxy.toBitmap()
             if (bitmap != null) {
@@ -422,6 +460,62 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
 
     companion object {
         const val NAME = "Camerax"
+    }
+
+    private fun logCurrentCameraCapabilities() {
+        try {
+            val cameraManager = reactApplicationContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = getCameraId(currentCameraSelector)
+            val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+
+            val configs = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val fpsRanges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+
+            Log.d(NAME, "=== Camera Capabilities ===")
+            Log.d(NAME, "Camera ID: $cameraId")
+
+            Log.d(NAME, "Available FPS ranges:")
+            fpsRanges?.forEach { range ->
+                Log.d(NAME, "FPS Range: ${range.lower} - ${range.upper}")
+            }
+
+            // בדיקת הרזולוציות הזמינות
+            val outputSizes = configs?.getOutputSizes(ImageFormat.YUV_420_888)
+            Log.d(NAME, "Available YUV_420_888 output sizes:")
+            outputSizes?.forEach { size ->
+                Log.d(NAME, "Size: ${size.width}x${size.height}")
+            }
+
+            // בדיקת רזולוציות Preview
+            val previewSizes = configs?.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+            Log.d(NAME, "Available Preview sizes:")
+            previewSizes?.forEach { size ->
+                Log.d(NAME, "Preview Size: ${size.width}x${size.height}")
+            }
+
+        } catch (e: Exception) {
+            Log.e(NAME, "Error getting camera capabilities: ${e.message}")
+        }
+    }
+
+    private fun getCameraId(cameraSelector: CameraSelector): String {
+        val cameraManager = reactApplicationContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cameraIds = cameraManager.cameraIdList
+
+        for (cameraId in cameraIds) {
+            val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+            val facing = characteristics.get(CameraCharacteristics.LENS_FACING)
+
+            when (cameraSelector) {
+                CameraSelector.DEFAULT_FRONT_CAMERA -> {
+                    if (facing == CameraCharacteristics.LENS_FACING_FRONT) return cameraId
+                }
+                CameraSelector.DEFAULT_BACK_CAMERA -> {
+                    if (facing == CameraCharacteristics.LENS_FACING_BACK) return cameraId
+                }
+            }
+        }
+        return cameraIds[0] // fallback
     }
 }
 

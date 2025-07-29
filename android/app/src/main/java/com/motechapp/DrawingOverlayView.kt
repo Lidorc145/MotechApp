@@ -8,10 +8,10 @@ import android.graphics.PointF
 import android.util.AttributeSet
 import android.view.View
 import androidx.camera.view.PreviewView
-import kotlin.math.max
+import kotlin.math.*
 import kotlin.math.min
-// וודא ש-FaceConnectionsData מיובא אם הוא קובץ נפרד
-import com.motechapp.FaceConnectionsData // <-- וודא שהייבוא הזה קיים
+import android.util.Log
+import com.motechapp.FaceConnectionsData
 
 
 class DrawingOverlayView @JvmOverloads constructor(
@@ -21,22 +21,22 @@ class DrawingOverlayView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private val posePointPaint = Paint().apply {
-        color = Color.rgb(245, 117, 66) // Pose points color (orange-pink)
+        color = Color.rgb(255, 255, 0)
         style = Paint.Style.FILL
-        strokeWidth = 8f // Pose point thickness (diameter)
+        strokeWidth = 20f
         isAntiAlias = true
     }
     private val poseLinePaint = Paint().apply {
-        color = Color.rgb(245, 66, 230) // Pose line color (purple-pink)
+        color = Color.rgb(255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 2f // Pose line thickness
+        strokeWidth = 5f
         isAntiAlias = true
     }
 
     private val facePointPaint = Paint().apply {
-        color = Color.rgb(80, 110, 10) // Face points color (dark green)
+        color = Color.rgb(0, 255, 255)
         style = Paint.Style.FILL
-        strokeWidth = 2f // Face point thickness
+        strokeWidth = 10f
         isAntiAlias = true
     }
     private val faceLinePaint = Paint().apply {
@@ -88,7 +88,9 @@ class DrawingOverlayView @JvmOverloads constructor(
 
     private var previewScaleType: PreviewView.ScaleType = PreviewView.ScaleType.FILL_CENTER
     private var rotateLandmarks90DegreesClockwise: Boolean = true
-    private val smoothingFactor = 0.8f
+//    private val smoothingFactor = 0.5f
+    private val SMOOTHING_WINDOW_SIZE = 10
+    private val facePointsHistory = mutableMapOf<Int, MutableList<PointF>>()
 
     private var poseLandmarks: List<PointF> = emptyList()
     private var faceLandmarks: List<PointF> = emptyList()
@@ -106,28 +108,80 @@ class DrawingOverlayView @JvmOverloads constructor(
         imageWidth = inputWidth
         imageHeight = inputHeight
 
-        poseLandmarks = applySmoothing(newPoseLandmarks, poseLandmarks)
-        faceLandmarks = applySmoothing(newFaceLandmarks, faceLandmarks)
-        leftHandLandmarks = applySmoothing(newLeftHandLandmarks, leftHandLandmarks)
-        rightHandLandmarks = applySmoothing(newRightHandLandmarks, rightHandLandmarks)
+        poseLandmarks = newPoseLandmarks
+        faceLandmarks = applySmoothing(newFaceLandmarks)
+        leftHandLandmarks = newLeftHandLandmarks
+        rightHandLandmarks = newRightHandLandmarks
 
         landmarks = poseLandmarks + faceLandmarks + leftHandLandmarks + rightHandLandmarks
 
         postInvalidate()
     }
 
-    private fun applySmoothing(newPoints: List<PointF>, oldSmoothedPoints: List<PointF>): List<PointF> {
-        if (oldSmoothedPoints.isEmpty() || oldSmoothedPoints.size != newPoints.size) {
-            return newPoints.map { PointF(it.x, it.y) }
+    private fun applySmoothing(newPoints: List<PointF>): List<PointF> {
+        if (newPoints.isEmpty()) {
+            facePointsHistory.clear() // אם אין נקודות חדשות, נקה היסטוריה
+            return emptyList()
         }
 
-        return newPoints.mapIndexed { index, newPoint ->
-            val oldPoint = oldSmoothedPoints[index]
-            PointF(
-                oldPoint.x * smoothingFactor + newPoint.x * (1 - smoothingFactor),
-                oldPoint.y * smoothingFactor + newPoint.y * (1 - smoothingFactor)
-            )
+        val smoothedPoints = mutableListOf<PointF>()
+
+        newPoints.forEachIndexed { index, newPoint ->
+            // קבל את רשימת ההיסטוריה עבור הנקודה הנוכחית, או צור חדשה אם לא קיימת
+            val history = facePointsHistory.getOrPut(index) { mutableListOf() }
+
+            // הוסף את הנקודה החדשה להיסטוריה
+            history.add(newPoint)
+
+            // אם ההיסטוריה גדולה מגודל החלון, הסר את הנקודה הישנה ביותר
+            if (history.size > SMOOTHING_WINDOW_SIZE) {
+                history.removeAt(0)
+            }
+
+            // חשב את הממוצע של הנקודות בהיסטוריה
+            var sumX = 0f
+            var sumY = 0f
+            for (point in history) {
+                sumX += point.x
+                sumY += point.y
+            }
+
+            val smoothedX = sumX / history.size
+            val smoothedY = sumY / history.size
+
+            smoothedPoints.add(PointF(smoothedX, smoothedY))
         }
+
+        // אם מספר הנקודות השתנה (לדוגמה, אם האלגוריתם זיהה פחות נקודות), נקה את ההיסטוריה עבור האינדקסים שכבר לא קיימים
+        // זהו טיפול במקרה קצה, אם האלגוריתם מחזיר מספר שונה של נקודות
+        if (facePointsHistory.size > newPoints.size) {
+            val currentIndices = newPoints.indices.toSet()
+            val keysToRemove = facePointsHistory.keys.filter { it !in currentIndices }
+            keysToRemove.forEach { facePointsHistory.remove(it) }
+        }
+
+        return smoothedPoints
+    }
+
+    fun calculatePixelDistance(
+        newPoint: PointF,
+        oldPoint: PointF,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Float {
+        // המרת נקודות מנורמלות לפיקסלים
+        val newPointX_pixel = newPoint.x * screenWidth
+        val newPointY_pixel = newPoint.y * screenHeight
+        val oldPointX_pixel = oldPoint.x * screenWidth
+        val oldPointY_pixel = oldPoint.y * screenHeight
+
+        // חישוב הפרשים בפיקסלים
+        val deltaX_pixel = (newPointX_pixel - oldPointX_pixel).toDouble()
+        val deltaY_pixel = (newPointY_pixel - oldPointY_pixel).toDouble()
+
+        // חישוב המרחק האוקלידי בפיקסלים
+        val distance = sqrt(deltaX_pixel.pow(2) + deltaY_pixel.pow(2)).toFloat()
+        return distance
     }
 
     fun setPreviewSize(width: Int, height: Int) {
@@ -198,21 +252,18 @@ class DrawingOverlayView @JvmOverloads constructor(
         }
 
         drawPoints(canvas, poseLandmarks, mapPoint, posePointPaint)
-        drawConnections(canvas, poseLandmarks, POSE_CONNECTIONS, mapPoint, poseLinePaint)
+        drawConnections(canvas, poseLandmarks, FaceConnectionsData.POSE_CONNECTIONS, mapPoint, poseLinePaint)
 
         drawPoints(canvas, faceLandmarks, mapPoint, facePointPaint)
         // **תיקון כאן: שימוש בקבוע FACE_CONNECTIONS מתוך FaceConnectionsData**
-        drawConnections(canvas, faceLandmarks, FaceConnectionsData.FACE_CONNECTIONS, mapPoint, faceLinePaint)
-
-
-        drawPoints(canvas, faceLandmarks, mapPoint, facePointPaint)
-        drawConnections(canvas, faceLandmarks, FaceConnectionsData.FACEMESH_TESSELATION, mapPoint, faceMeshLinePaint)
+        //drawConnections(canvas, faceLandmarks, FaceConnectionsData.FACE_CONNECTIONS, mapPoint, faceLinePaint)
+       // drawConnections(canvas, faceLandmarks, FaceConnectionsData.FACEMESH_FACE_OVAL, mapPoint, faceMeshLinePaint)
 
         drawPoints(canvas, leftHandLandmarks, mapPoint, leftHandPointPaint)
-        drawConnections(canvas, leftHandLandmarks, HAND_CONNECTIONS, mapPoint, leftHandLinePaint)
+        drawConnections(canvas, leftHandLandmarks, FaceConnectionsData.HAND_CONNECTIONS, mapPoint, leftHandLinePaint)
 
         drawPoints(canvas, rightHandLandmarks, mapPoint, rightHandPointPaint)
-        drawConnections(canvas, rightHandLandmarks, HAND_CONNECTIONS, mapPoint, rightHandLinePaint)
+        drawConnections(canvas, rightHandLandmarks, FaceConnectionsData.HAND_CONNECTIONS, mapPoint, rightHandLinePaint)
     }
 
     private fun drawPoints(
@@ -243,33 +294,5 @@ class DrawingOverlayView @JvmOverloads constructor(
                 canvas.drawLine(startPoint.x, startPoint.y, endPoint.x, endPoint.y, paint)
             }
         }
-    }
-
-    companion object {
-        val POSE_CONNECTIONS = listOf(
-            0 to 1, 1 to 2, 2 to 3, 3 to 7,
-            0 to 4, 4 to 5, 5 to 6, 6 to 8,
-            9 to 10,
-            11 to 12, 11 to 13, 13 to 15,
-            15 to 17, 17 to 19, 19 to 15, 15 to 21,
-            12 to 14, 14 to 16,
-            16 to 18, 18 to 20, 20 to 16, 16 to 22,
-            11 to 23, 12 to 24, 23 to 24,
-            23 to 25, 25 to 27, 27 to 29, 29 to 31, 31 to 27,
-            24 to 26, 26 to 28, 28 to 30, 30 to 32, 32 to 28
-        )
-
-        // FACE_CONNECTIONS will now be sourced from FaceConnectionsData.FACE_CONNECTIONS
-        // No longer defined here, as it comes from FaceConnectionsData.
-        // val FACE_CONNECTIONS = listOf(...) <-- REMOVE THIS ENTIRE LIST FROM HERE
-
-        val HAND_CONNECTIONS = listOf(
-            0 to 1, 1 to 2, 2 to 3, 3 to 4,
-            0 to 5, 5 to 6, 6 to 7, 7 to 8,
-            5 to 9, 9 to 10, 10 to 11, 11 to 12,
-            9 to 13, 13 to 14, 14 to 15, 15 to 16,
-            13 to 17, 17 to 18, 18 to 19, 19 to 20,
-            0 to 17
-        )
     }
 }
