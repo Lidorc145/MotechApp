@@ -46,7 +46,12 @@ import android.util.Size
 import androidx.camera.camera2.interop.Camera2Interop
 import android.hardware.camera2.CaptureRequest
 
+import com.motechapp.classification.Classification
+
 class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJavaModule(reactContext), PermissionListener {
+    private var classificationModule: Classification? = null
+    private lateinit var recordButton: Button
+    private var isRecording = false
 
     private val PERMISSION_REQUEST_CODE = 10
     private var permissionPromise: Promise? = null
@@ -66,6 +71,7 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     init {
         cameraExecutor = Executors.newSingleThreadExecutor()
         setupHolisticLandmarker()
+        classificationModule = Classification(reactContext)
     }
 
     override fun getName(): String {
@@ -187,11 +193,11 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
             setTextColor(Color.WHITE)
             textSize = 18f
             layoutParams = FrameLayout.LayoutParams(
-                800,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                bottomMargin = 50
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    bottomMargin = 50
             }
             setPadding(50, 0, 50, 0)
             background = GradientDrawable().apply {
@@ -204,12 +210,58 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
             }
         }
 
+         recordButton = Button(activity).apply {
+            text = "Record Position" // טקסט התחלתי
+            setBackgroundColor(Color.parseColor("#ff4757")) // צבע אדום
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            layoutParams = FrameLayout.LayoutParams(
+                800,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                bottomMargin = 200 // מיקום מעל הכפתור הקיים
+            }
+            setPadding(50, 0, 50, 0)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#ff4757"))
+                cornerRadius = 30f
+            }
+
+            setOnClickListener {
+                toggleRecording()
+            }
+        }
+
         frameLayout.addView(previewView)
         frameLayout.addView(drawingOverlayView)
         frameLayout.addView(captureButton)
+        frameLayout.addView(recordButton)
 
         activity.setContentView(frameLayout)
         bindCameraUseCases(activity as LifecycleOwner, promise)
+    }
+
+    private fun toggleRecording() {
+        isRecording = !isRecording // הפוך את המצב
+
+        if (isRecording) {
+            // התחל הקלטה
+            classificationModule?.startRecording()
+            recordButton.text = "Stop Recording"
+            recordButton.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2ed573")) // צבע ירוק
+                cornerRadius = 30f
+            }
+        } else {
+            val frameCount = classificationModule?.stopRecording()
+            recordButton.text = "Record Position"
+            recordButton.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#ff4757"))
+                cornerRadius = 30f
+            }
+            Log.d(NAME, "Recording session finished. Total frames captured: $frameCount")
+        }
     }
 
     private fun toggleCameraFacing() {
@@ -438,6 +490,10 @@ class CameraxModule(reactContext: ReactApplicationContext) :ReactContextBaseJava
     }
 
     private fun onResults(result: HolisticLandmarkerResult, inputImage: MPImage) {
+        if (isRecording) {
+            classificationModule?.addFrameToRecording(result)
+        }
+
         // Convert MediaPipe's NormalizedLandmark objects to Android's PointF for drawing
         val poseLandmarksPoints = result.poseLandmarks().map { PointF(it.x(), it.y()) }
         val faceLandmarksPoints = result.faceLandmarks().map { PointF(it.x(), it.y()) }
